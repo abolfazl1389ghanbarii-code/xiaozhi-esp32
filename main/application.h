@@ -13,6 +13,7 @@
 #include <functional>
 #include <cstdint>
 #include <vector>
+#include <utility>
 
 #include "protocol.h"
 #include "ota.h"
