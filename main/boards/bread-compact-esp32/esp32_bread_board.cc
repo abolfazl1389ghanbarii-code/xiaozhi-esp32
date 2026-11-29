@@ -153,7 +153,7 @@ public:
                     vTaskDelay(pdMS_TO_TICKS(10));
                 }
             },
-            "cam_wake_input", 3072, nullptr, 4, nullptr, 0);
+            "cam_wake_input", 4096, nullptr, 4, nullptr, 0);
 
         // BOOT (GPIO0) remains available as a manual start/stop fallback.
         boot_button_.OnClick([]() {
