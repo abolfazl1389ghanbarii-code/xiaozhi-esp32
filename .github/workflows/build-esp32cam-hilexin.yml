@@ -1,0 +1,54 @@
+name: Build ESP32-CAM Hi Lexin WakeNet node
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feature/esp32cam-hilexin-wakenet-node
+    paths:
+      - "extras/esp32cam-hilexin-idf/**"
+      - ".github/workflows/build-esp32cam-hilexin.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build AI Thinker ESP32-CAM WakeNet firmware
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up ESP-IDF
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v6.1
+          target: esp32
+          path: extras/esp32cam-hilexin-idf
+
+      - name: Verify firmware and model partition
+        shell: bash
+        run: |
+          set -euxo pipefail
+          BUILD_DIR="extras/esp32cam-hilexin-idf/build"
+          find "$BUILD_DIR" -maxdepth 2 -type f -printf '%p %s bytes\n' | sort
+          test -s "$BUILD_DIR/xiaozhi_cam_hilexin.bin"
+          test -s "$BUILD_DIR/bootloader/bootloader.bin"
+          test -s "$BUILD_DIR/partition_table/partition-table.bin"
+          python - <<'PY'
+          import hashlib
+          from pathlib import Path
+          root = Path("extras/esp32cam-hilexin-idf/build")
+          app = root / "xiaozhi_cam_hilexin.bin"
+          boot = root / "bootloader/bootloader.bin"
+          part = root / "partition_table/partition-table.bin"
+          model = root / "model.bin"
+          print("APP", app.stat().st_size, hashlib.sha256(app.read_bytes()).hexdigest())
+          print("BOOTLOADER", boot.stat().st_size)
+          print("PARTITION_TABLE", part.stat().st_size)
+          if model.exists():
+              print("MODEL", model.stat().st_size, hashlib.sha256(model.read_bytes()).hexdigest())
+          else:
+              print("MODEL: no standalone model.bin emitted by this component build")
+          PY
