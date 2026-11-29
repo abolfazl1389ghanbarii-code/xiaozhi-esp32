@@ -8,6 +8,7 @@
 #include "esp_err.h"
 #include "esp_log.h"
 #include "esp_sleep.h"
+#include "esp_psram.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -266,7 +267,7 @@ extern "C" void app_main(void) {
     inputs.intr_type = GPIO_INTR_DISABLE;
     ESP_ERROR_CHECK(gpio_config(&inputs));
 
-    if (!psramFound()) {
+    if (!esp_psram_is_initialized()) {
         ESP_LOGE(kTag, "PSRAM not detected; check the AI Thinker board variant");
         return;
     }
