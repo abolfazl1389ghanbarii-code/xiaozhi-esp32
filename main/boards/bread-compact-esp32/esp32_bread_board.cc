@@ -8,6 +8,9 @@
 #include "tb6612_motor.h"
 
 #include <driver/i2c_master.h>
+#include <driver/gpio.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 #include <esp_lcd_panel_io.h>
 #include <esp_lcd_panel_ops.h>
 #include <esp_lcd_panel_vendor.h>
@@ -110,7 +113,48 @@ public:
         // configuration and runtime path are intentionally left unchanged.
         InitializeOledDisplay();
 
-        // WakeNet10s is selected by the no-PSRAM ESP32 build configuration.
+        // GPIO26 receives the camera node's wake request (3.3 V pulse).
+        gpio_config_t cam_wake_input = {};
+        cam_wake_input.pin_bit_mask = 1ULL << GPIO_NUM_26;
+        cam_wake_input.mode = GPIO_MODE_INPUT;
+        cam_wake_input.pull_up_en = GPIO_PULLUP_DISABLE;
+        cam_wake_input.pull_down_en = GPIO_PULLDOWN_ENABLE;
+        cam_wake_input.intr_type = GPIO_INTR_DISABLE;
+        ESP_ERROR_CHECK(gpio_config(&cam_wake_input));
+
+        // GPIO25 reports the real application state to the camera node:
+        // HIGH = idle/ready, LOW = conversation or another active state.
+        gpio_config_t cam_state_output = {};
+        cam_state_output.pin_bit_mask = 1ULL << GPIO_NUM_25;
+        cam_state_output.mode = GPIO_MODE_OUTPUT;
+        cam_state_output.pull_up_en = GPIO_PULLUP_DISABLE;
+        cam_state_output.pull_down_en = GPIO_PULLDOWN_ENABLE;
+        cam_state_output.intr_type = GPIO_INTR_DISABLE;
+        ESP_ERROR_CHECK(gpio_config(&cam_state_output));
+        gpio_set_level(GPIO_NUM_25, 0);
+
+        Application::GetInstance().AddDeviceStateChangeListener(
+            [](DeviceState, DeviceState new_state) {
+                gpio_set_level(GPIO_NUM_25, new_state == kDeviceStateIdle ? 1 : 0);
+            });
+
+        // Poll the camera wake line in task context. WakeWordInvoke() schedules
+        // the transition on the application task; it is not called from an ISR.
+        xTaskCreatePinnedToCore(
+            [](void*) {
+                int previous = 0;
+                while (true) {
+                    const int current = gpio_get_level(GPIO_NUM_26);
+                    if (current == 1 && previous == 0) {
+                        ESP_LOGI(TAG, "Wake request received from ESP32-CAM");
+                        Application::GetInstance().WakeWordInvoke("Hi Lexin");
+                    }
+                    previous = current;
+                    vTaskDelay(pdMS_TO_TICKS(10));
+                }
+            },
+            "cam_wake_input", 3072, nullptr, 4, nullptr, 0);
+
         // BOOT (GPIO0) remains available as a manual start/stop fallback.
         boot_button_.OnClick([]() {
             Application::GetInstance().ToggleChatState();
