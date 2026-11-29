@@ -9,6 +9,7 @@
 #include "esp_log.h"
 #include "esp_sleep.h"
 #include "esp_psram.h"
+#include "soc/soc_caps.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
