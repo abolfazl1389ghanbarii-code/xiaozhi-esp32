@@ -26,6 +26,7 @@ jobs:
           esp_idf_version: v6.1
           target: esp32
           path: extras/esp32cam-hilexin-idf
+          command: idf.py build && esptool.py merge_bin -o build/xiaozhi_cam_hilexin_merged.bin @build/flash_args
 
       - name: Verify firmware and model partition
         shell: bash
@@ -33,6 +34,7 @@ jobs:
           set -euxo pipefail
           BUILD_DIR="extras/esp32cam-hilexin-idf/build"
           find "$BUILD_DIR" -maxdepth 2 -type f -printf '%p %s bytes\n' | sort
+          test -s "$BUILD_DIR/xiaozhi_cam_hilexin_merged.bin"
           test -s "$BUILD_DIR/xiaozhi_cam_hilexin.bin"
           test -s "$BUILD_DIR/bootloader/bootloader.bin"
           test -s "$BUILD_DIR/partition_table/partition-table.bin"
@@ -52,3 +54,12 @@ jobs:
           else:
               print("MODEL: no standalone model.bin emitted by this component build")
           PY
+
+      - name: Upload merged ESP32-CAM firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: xiaozhi-esp32cam-hilexin-wakenet
+          path: |
+            extras/esp32cam-hilexin-idf/build/xiaozhi_cam_hilexin_merged.bin
+            extras/esp32cam-hilexin-idf/build/flash_args
+          if-no-files-found: error
