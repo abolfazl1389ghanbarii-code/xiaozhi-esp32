@@ -38,6 +38,7 @@ jobs:
           test -s "$BUILD_DIR/xiaozhi_cam_hilexin.bin"
           test -s "$BUILD_DIR/bootloader/bootloader.bin"
           test -s "$BUILD_DIR/partition_table/partition-table.bin"
+          test -s "$BUILD_DIR/srmodels/srmodels.bin"
           python - <<'PY'
           import hashlib
           from pathlib import Path
@@ -45,14 +46,13 @@ jobs:
           app = root / "xiaozhi_cam_hilexin.bin"
           boot = root / "bootloader/bootloader.bin"
           part = root / "partition_table/partition-table.bin"
-          model = root / "model.bin"
+          model = root / "srmodels/srmodels.bin"
           print("APP", app.stat().st_size, hashlib.sha256(app.read_bytes()).hexdigest())
           print("BOOTLOADER", boot.stat().st_size)
           print("PARTITION_TABLE", part.stat().st_size)
-          if model.exists():
-              print("MODEL", model.stat().st_size, hashlib.sha256(model.read_bytes()).hexdigest())
-          else:
-              print("MODEL: no standalone model.bin emitted by this component build")
+          model_size = model.stat().st_size
+          print("MODEL", model_size, hashlib.sha256(model.read_bytes()).hexdigest())
+          assert model_size <= 0x220000, f"WakeNet model image exceeds 4 MB flash partition: {model_size} bytes"
           PY
 
       - name: Upload merged ESP32-CAM firmware
@@ -62,4 +62,5 @@ jobs:
           path: |
             extras/esp32cam-hilexin-idf/build/xiaozhi_cam_hilexin_merged.bin
             extras/esp32cam-hilexin-idf/build/flash_args
+            extras/esp32cam-hilexin-idf/build/srmodels/srmodels.bin
           if-no-files-found: error
