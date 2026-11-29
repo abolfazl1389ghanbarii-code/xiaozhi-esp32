@@ -1,4 +1,0 @@
-dependencies:
-  espressif/esp-sr: "~2.6.1"
-  espressif/esp32-camera:
-    version: "^2.1.7"
