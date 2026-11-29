@@ -96,6 +96,11 @@ public:
      */
     void ToggleChatState();
 
+    // Register board-level observers for device state changes.
+    int AddDeviceStateChangeListener(DeviceStateMachine::StateCallback callback) {
+        return state_machine_.AddStateChangeListener(std::move(callback));
+    }
+
     /**
      * Start listening (event-based, thread-safe)
      * Sends MAIN_EVENT_START_LISTENING to be handled in Run()
