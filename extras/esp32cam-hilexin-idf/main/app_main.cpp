@@ -217,7 +217,7 @@ void WakeListenTask(void*) {
             const int32_t sample = static_cast<int32_t>(parsed[i].raw_data);
             dc_estimate += (sample - dc_estimate) / 512;
             int32_t centered = (sample - dc_estimate) * 16;
-            centered = std::clamp(centered, -32768, 32767);
+            centered = std::clamp<int32_t>(centered, -32768, 32767);
             pcm.push_back(static_cast<int16_t>(centered));
 
             if (pcm.size() >= chunk_samples) {
