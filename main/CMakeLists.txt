@@ -64,6 +64,9 @@ list(APPEND SOURCES
     "boards/common/sy6970.cc"
     "boards/common/system_reset.cc"
 )
+if(CONFIG_BOARD_TYPE_BREAD_COMPACT_ESP32)
+    list(APPEND SOURCES "boards/common/mx1508_motor.cc")
+endif()
 if(CONFIG_XIAOZHI_NETWORK_ETHERNET)
     list(APPEND SOURCES "boards/common/ethernet_board.cc")
 endif()
