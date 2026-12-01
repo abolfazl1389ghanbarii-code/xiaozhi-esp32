@@ -5,7 +5,7 @@
 #include "config.h"
 #include "display/oled_display.h"
 #include "network_camera.h"
-#include "tb6612_motor.h"
+#include "mx1508_motor.h"
 
 #include <driver/i2c_master.h>
 #include <driver/gpio.h>
@@ -179,10 +179,9 @@ public:
     }
 
     virtual MotorController* GetMotorController() override {
-        static Tb6612MotorController motors(
-            MOTOR_AIN1_GPIO, MOTOR_AIN2_GPIO, MOTOR_PWMA_GPIO,
-            MOTOR_BIN1_GPIO, MOTOR_BIN2_GPIO, MOTOR_PWMB_GPIO,
-            MOTOR_STBY_GPIO);
+        static Mx1508MotorController motors(
+            MOTOR_AIN1_GPIO, MOTOR_AIN2_GPIO,
+            MOTOR_BIN1_GPIO, MOTOR_BIN2_GPIO);
         return &motors;
     }
 };
