@@ -26,7 +26,15 @@ jobs:
           esp_idf_version: v6.1
           target: esp32
           path: extras/esp32cam-hilexin-idf
-          command: idf.py build && esptool.py merge_bin -o build/xiaozhi_cam_hilexin_merged.bin @build/flash_args
+          command: >-
+            idf.py build &&
+            cd build &&
+            esptool.py merge_bin -o xiaozhi_cam_hilexin_merged.bin
+            --flash-mode dio --flash-freq 40m --flash-size 4MB
+            0x1000 bootloader/bootloader.bin
+            0x8000 partition_table/partition-table.bin
+            0x1e0000 srmodels/srmodels.bin
+            0x10000 xiaozhi_cam_hilexin.bin
 
       - name: Verify firmware and model partition
         shell: bash
