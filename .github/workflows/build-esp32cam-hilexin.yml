@@ -29,7 +29,7 @@ jobs:
           command: >-
             idf.py build &&
             cd build &&
-            esptool.py merge_bin -o xiaozhi_cam_hilexin_merged.bin
+            esptool.py --chip esp32 merge_bin -o xiaozhi_cam_hilexin_merged.bin
             --flash-mode dio --flash-freq 40m --flash-size 4MB
             0x1000 bootloader/bootloader.bin
             0x8000 partition_table/partition-table.bin
