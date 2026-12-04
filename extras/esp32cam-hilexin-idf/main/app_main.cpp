@@ -251,7 +251,7 @@ esp_err_t HealthHandler(httpd_req_t* req) {
 esp_err_t CaptureHandler(httpd_req_t* req) {
     camera_fb_t* frame = esp_camera_fb_get();
     if (frame == nullptr) {
-        httpd_resp_send_err(req, HTTPD_503_SERVICE_UNAVAILABLE, "Camera capture failed");
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Camera capture failed");
         return ESP_FAIL;
     }
     if (frame->format != PIXFORMAT_JPEG || frame->len < 4 ||
