@@ -138,6 +138,7 @@ public:
                 gpio_set_level(GPIO_NUM_25, new_state == kDeviceStateIdle ? 1 : 0);
             });
 
+        // ESP32-CAM integration build target: GPIO26 wake input and GPIO25 busy/idle output.
         // Poll the camera wake line in task context. WakeWordInvoke() schedules
         // the transition on the application task; it is not called from an ISR.
         xTaskCreatePinnedToCore(
