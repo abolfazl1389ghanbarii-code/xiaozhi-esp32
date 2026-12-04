@@ -42,6 +42,8 @@ adc_continuous_handle_t s_adc = nullptr;
 bool s_camera_ready = false;
 httpd_handle_t s_http_server = nullptr;
 EventGroupHandle_t s_wifi_events = nullptr;
+esp_netif_t* s_sta_netif = nullptr;
+bool s_wifi_handlers_registered = false;
 constexpr EventBits_t kWifiConnectedBit = BIT0;
 constexpr char kNvsNamespace[] = "camwifi";
 constexpr char kSetupSsid[] = "XiaoZhiCam-Setup";
@@ -305,23 +307,27 @@ bool StartCameraNetwork() {
         return false;
     }
     if (s_wifi_events == nullptr) s_wifi_events = xEventGroupCreate();
-    ESP_ERROR_CHECK(esp_netif_init());
+    esp_err_t netif_err = esp_netif_init();
+    if (netif_err != ESP_OK && netif_err != ESP_ERR_INVALID_STATE) ESP_ERROR_CHECK(netif_err);
     esp_err_t loop_err = esp_event_loop_create_default();
     if (loop_err != ESP_OK && loop_err != ESP_ERR_INVALID_STATE) ESP_ERROR_CHECK(loop_err);
-    esp_netif_create_default_wifi_sta();
+    if (s_sta_netif == nullptr) s_sta_netif = esp_netif_create_default_wifi_sta();
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     esp_err_t init_err = esp_wifi_init(&cfg);
     if (init_err != ESP_OK && init_err != ESP_ERR_WIFI_INIT_STATE) ESP_ERROR_CHECK(init_err);
-    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID,
-        [](void*, esp_event_base_t base, int32_t id, void*) {
-            if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
-                xEventGroupClearBits(s_wifi_events, kWifiConnectedBit);
-            }
-        }, nullptr));
-    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP,
-        [](void*, esp_event_base_t, int32_t, void*) {
-            xEventGroupSetBits(s_wifi_events, kWifiConnectedBit);
-        }, nullptr));
+    if (!s_wifi_handlers_registered) {
+        ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID,
+            [](void*, esp_event_base_t base, int32_t id, void*) {
+                if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+                    xEventGroupClearBits(s_wifi_events, kWifiConnectedBit);
+                }
+            }, nullptr));
+        ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP,
+            [](void*, esp_event_base_t, int32_t, void*) {
+                xEventGroupSetBits(s_wifi_events, kWifiConnectedBit);
+            }, nullptr));
+        s_wifi_handlers_registered = true;
+    }
     wifi_config_t sta = {};
     strlcpy(reinterpret_cast<char*>(sta.sta.ssid), s_wifi_ssid, sizeof(sta.sta.ssid));
     strlcpy(reinterpret_cast<char*>(sta.sta.password), s_wifi_password, sizeof(sta.sta.password));
