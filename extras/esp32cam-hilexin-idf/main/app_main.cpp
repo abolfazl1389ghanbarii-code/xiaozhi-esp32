@@ -5,6 +5,14 @@
 #include <vector>
 
 #include "esp_camera.h"
+#include "esp_http_server.h"
+#include "esp_wifi.h"
+#include "esp_event.h"
+#include "esp_netif.h"
+#include "nvs_flash.h"
+#include "nvs.h"
+#include "cJSON.h"
+#include "freertos/event_groups.h"
 #include "esp_err.h"
 #include "esp_log.h"
 #include "esp_sleep.h"
@@ -32,6 +40,14 @@ const esp_wn_iface_t* s_wakenet = nullptr;
 model_iface_data_t* s_wakenet_data = nullptr;
 adc_continuous_handle_t s_adc = nullptr;
 bool s_camera_ready = false;
+httpd_handle_t s_http_server = nullptr;
+EventGroupHandle_t s_wifi_events = nullptr;
+constexpr EventBits_t kWifiConnectedBit = BIT0;
+constexpr char kNvsNamespace[] = "camwifi";
+constexpr char kSetupSsid[] = "XiaoZhiCam-Setup";
+constexpr char kSetupPassword[] = "camsetup123";
+char s_wifi_ssid[33] = {};
+char s_wifi_password[65] = {};
 
 camera_config_t CameraConfig() {
     camera_config_t config = {};
@@ -173,6 +189,177 @@ void NotifyMainWake() {
     ESP_LOGI(kTag, "Wake request pulse sent to main board");
 }
 
+
+esp_err_t RootHandler(httpd_req_t* req) {
+    static const char page[] =
+        "<!doctype html><html><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
+        "<title>XiaoZhi CAM setup</title><body style='font-family:sans-serif;max-width:440px;margin:32px auto;padding:16px'>"
+        "<h2>تنظیم Wi-Fi دوربین</h2><p>نام و رمز شبکه ۲٫۴ گیگاهرتز مشترک با برد اصلی را وارد کنید.</p>"
+        "<form id='f'><input id='s' placeholder='Wi-Fi SSID' maxlength='32' required style='width:100%;padding:12px'>"
+        "<br><br><input id='p' type='password' placeholder='Wi-Fi password' maxlength='64' style='width:100%;padding:12px'>"
+        "<br><br><button style='padding:12px'>ذخیره و اتصال</button></form><pre id='r'></pre>"
+        "<script>f.onsubmit=async e=>{e.preventDefault();let r=await fetch('/save',{method:'POST',headers:{'Content-Type':'application/json'},"
+        "body:JSON.stringify({ssid:s.value,password:p.value})});document.getElementById('r').textContent=await r.text();}</script></body></html>";
+    httpd_resp_set_type(req, "text/html; charset=utf-8");
+    return httpd_resp_send(req, page, HTTPD_RESP_USE_STRLEN);
+}
+esp_err_t SaveWifiHandler(httpd_req_t* req) {
+    if (req->content_len <= 0 || req->content_len > 512) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid request size");
+        return ESP_FAIL;
+    }
+    std::vector<char> body(static_cast<size_t>(req->content_len) + 1, 0);
+    int received = httpd_req_recv(req, body.data(), req->content_len);
+    if (received <= 0) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Request body missing");
+        return ESP_FAIL;
+    }
+    cJSON* root = cJSON_Parse(body.data());
+    const cJSON* ssid = root ? cJSON_GetObjectItemCaseSensitive(root, "ssid") : nullptr;
+    const cJSON* password = root ? cJSON_GetObjectItemCaseSensitive(root, "password") : nullptr;
+    if (!cJSON_IsString(ssid) || !cJSON_IsString(password) ||
+        strlen(ssid->valuestring) == 0 || strlen(ssid->valuestring) > 32 ||
+        strlen(password->valuestring) > 64) {
+        if (root) cJSON_Delete(root);
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "SSID/password length invalid");
+        return ESP_FAIL;
+    }
+    nvs_handle_t nvs;
+    esp_err_t err = nvs_open(kNvsNamespace, NVS_READWRITE, &nvs);
+    if (err == ESP_OK) {
+        err = nvs_set_str(nvs, "ssid", ssid->valuestring);
+        if (err == ESP_OK) err = nvs_set_str(nvs, "password", password->valuestring);
+        if (err == ESP_OK) err = nvs_commit(nvs);
+        nvs_close(nvs);
+    }
+    cJSON_Delete(root);
+    if (err != ESP_OK) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Could not save credentials");
+        return ESP_FAIL;
+    }
+    httpd_resp_sendstr(req, "Wi-Fi saved. Camera is restarting...");
+    vTaskDelay(pdMS_TO_TICKS(1000));
+    esp_restart();
+    return ESP_OK;
+}
+esp_err_t HealthHandler(httpd_req_t* req) {
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, "{\"ok\":true,\"camera\":\"ov2640\",\"format\":\"jpeg\",\"resolution\":\"320x240\"}");
+}
+esp_err_t CaptureHandler(httpd_req_t* req) {
+    camera_fb_t* frame = esp_camera_fb_get();
+    if (frame == nullptr) {
+        httpd_resp_send_err(req, HTTPD_503_SERVICE_UNAVAILABLE, "Camera capture failed");
+        return ESP_FAIL;
+    }
+    if (frame->format != PIXFORMAT_JPEG || frame->len < 4 ||
+        frame->buf[0] != 0xFF || frame->buf[1] != 0xD8 ||
+        frame->buf[frame->len - 2] != 0xFF || frame->buf[frame->len - 1] != 0xD9) {
+        esp_camera_fb_return(frame);
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Invalid JPEG");
+        return ESP_FAIL;
+    }
+    httpd_resp_set_type(req, "image/jpeg");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    esp_err_t err = httpd_resp_send(req, reinterpret_cast<const char*>(frame->buf), frame->len);
+    esp_camera_fb_return(frame);
+    return err;
+}
+bool ReadWifiCredentials() {
+    nvs_handle_t nvs;
+    if (nvs_open(kNvsNamespace, NVS_READONLY, &nvs) != ESP_OK) return false;
+    size_t ssid_len = sizeof(s_wifi_ssid), pass_len = sizeof(s_wifi_password);
+    esp_err_t a = nvs_get_str(nvs, "ssid", s_wifi_ssid, &ssid_len);
+    esp_err_t b = nvs_get_str(nvs, "password", s_wifi_password, &pass_len);
+    nvs_close(nvs);
+    return a == ESP_OK && b == ESP_OK && s_wifi_ssid[0] != '\0';
+}
+bool StartProvisioningPortal() {
+    ESP_ERROR_CHECK(esp_netif_init());
+    ESP_ERROR_CHECK(esp_event_loop_create_default());
+    esp_netif_create_default_wifi_ap();
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    ESP_ERROR_CHECK(esp_wifi_init(&cfg));
+    wifi_config_t ap = {};
+    strlcpy(reinterpret_cast<char*>(ap.ap.ssid), kSetupSsid, sizeof(ap.ap.ssid));
+    strlcpy(reinterpret_cast<char*>(ap.ap.password), kSetupPassword, sizeof(ap.ap.password));
+    ap.ap.ssid_len = strlen(kSetupSsid);
+    ap.ap.channel = 1;
+    ap.ap.max_connection = 2;
+    ap.ap.authmode = WIFI_AUTH_WPA2_PSK;
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_AP));
+    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &ap));
+    ESP_ERROR_CHECK(esp_wifi_start());
+    httpd_config_t config = HTTPD_DEFAULT_CONFIG();
+    ESP_ERROR_CHECK(httpd_start(&s_http_server, &config));
+    httpd_uri_t root = {.uri="/", .method=HTTP_GET, .handler=RootHandler, .user_ctx=nullptr};
+    httpd_uri_t save = {.uri="/save", .method=HTTP_POST, .handler=SaveWifiHandler, .user_ctx=nullptr};
+    ESP_ERROR_CHECK(httpd_register_uri_handler(s_http_server, &root));
+    ESP_ERROR_CHECK(httpd_register_uri_handler(s_http_server, &save));
+    ESP_LOGW(kTag, "Wi-Fi setup AP active: SSID=%s password=%s; open http://192.168.4.1", kSetupSsid, kSetupPassword);
+    return true;
+}
+bool StartCameraNetwork() {
+    if (!ReadWifiCredentials()) {
+        ESP_LOGE(kTag, "Wi-Fi credentials missing; provisioning portal must be configured before wake listening");
+        return false;
+    }
+    if (s_wifi_events == nullptr) s_wifi_events = xEventGroupCreate();
+    ESP_ERROR_CHECK(esp_netif_init());
+    esp_err_t loop_err = esp_event_loop_create_default();
+    if (loop_err != ESP_OK && loop_err != ESP_ERR_INVALID_STATE) ESP_ERROR_CHECK(loop_err);
+    esp_netif_create_default_wifi_sta();
+    wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
+    esp_err_t init_err = esp_wifi_init(&cfg);
+    if (init_err != ESP_OK && init_err != ESP_ERR_WIFI_INIT_STATE) ESP_ERROR_CHECK(init_err);
+    ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID,
+        [](void*, esp_event_base_t base, int32_t id, void*) {
+            if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+                xEventGroupClearBits(s_wifi_events, kWifiConnectedBit);
+            }
+        }, nullptr));
+    ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP,
+        [](void*, esp_event_base_t, int32_t, void*) {
+            xEventGroupSetBits(s_wifi_events, kWifiConnectedBit);
+        }, nullptr));
+    wifi_config_t sta = {};
+    strlcpy(reinterpret_cast<char*>(sta.sta.ssid), s_wifi_ssid, sizeof(sta.sta.ssid));
+    strlcpy(reinterpret_cast<char*>(sta.sta.password), s_wifi_password, sizeof(sta.sta.password));
+    sta.sta.threshold.authmode = WIFI_AUTH_OPEN;
+    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+    ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &sta));
+    esp_err_t start_err = esp_wifi_start();
+    if (start_err != ESP_OK && start_err != ESP_ERR_WIFI_NOT_STOPPED) ESP_ERROR_CHECK(start_err);
+    ESP_ERROR_CHECK(esp_wifi_connect());
+    EventBits_t bits = xEventGroupWaitBits(s_wifi_events, kWifiConnectedBit, pdFALSE, pdTRUE, pdMS_TO_TICKS(20000));
+    if ((bits & kWifiConnectedBit) == 0) {
+        ESP_LOGE(kTag, "Could not join configured Wi-Fi network");
+        return false;
+    }
+    esp_netif_ip_info_t ip = {};
+    esp_netif_t* netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    if (netif && esp_netif_get_ip_info(netif, &ip) == ESP_OK) {
+        ESP_LOGI(kTag, "Camera Wi-Fi IP: " IPSTR, IP2STR(&ip.ip));
+    }
+    httpd_config_t config = HTTPD_DEFAULT_CONFIG();
+    ESP_ERROR_CHECK(httpd_start(&s_http_server, &config));
+    httpd_uri_t health = {.uri="/health", .method=HTTP_GET, .handler=HealthHandler, .user_ctx=nullptr};
+    httpd_uri_t capture = {.uri="/capture", .method=HTTP_GET, .handler=CaptureHandler, .user_ctx=nullptr};
+    ESP_ERROR_CHECK(httpd_register_uri_handler(s_http_server, &health));
+    ESP_ERROR_CHECK(httpd_register_uri_handler(s_http_server, &capture));
+    ESP_LOGI(kTag, "Camera HTTP ready: /health and /capture");
+    return true;
+}
+void StopCameraNetwork() {
+    if (s_http_server != nullptr) {
+        httpd_stop(s_http_server);
+        s_http_server = nullptr;
+    }
+    esp_wifi_disconnect();
+    esp_wifi_stop();
+    ESP_LOGI(kTag, "Camera Wi-Fi/HTTP stopped");
+}
+
 void WaitForConversationEnd() {
     // Main GPIO25 is HIGH while idle and LOW while the conversation is active.
     // Require observing LOW first, then HIGH; no guessed timeout is used.
@@ -227,10 +414,16 @@ void WakeListenTask(void*) {
                     const char* word = s_wakenet->get_word_name(s_wakenet_data, detected);
                     ESP_LOGI(kTag, "Wake word detected: %s", word ? word : "Hi Lexin");
                     StopMicrophone();
-                    NotifyMainWake();
-                    if (StartCamera()) {
+                    if (StartCamera() && StartCameraNetwork()) {
+                        NotifyMainWake();
                         WaitForConversationEnd();
+                        StopCameraNetwork();
                         StopCamera();
+                    } else {
+                        StopCameraNetwork();
+                        StopCamera();
+                        NotifyMainWake();
+                        WaitForConversationEnd();
                     }
                     if (!StartMicrophone()) {
                         ESP_LOGE(kTag, "Could not restart microphone; restarting device");
@@ -271,6 +464,16 @@ extern "C" void app_main(void) {
     if (!esp_psram_is_initialized()) {
         ESP_LOGE(kTag, "PSRAM not detected; check the AI Thinker board variant");
         return;
+    }
+    esp_err_t nvs_err = nvs_flash_init();
+    if (nvs_err == ESP_ERR_NVS_NO_FREE_PAGES || nvs_err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        ESP_ERROR_CHECK(nvs_flash_erase());
+        nvs_err = nvs_flash_init();
+    }
+    ESP_ERROR_CHECK(nvs_err);
+    if (!ReadWifiCredentials()) {
+        StartProvisioningPortal();
+        while (true) vTaskDelay(pdMS_TO_TICKS(1000));
     }
     if (!InitWakeNet()) return;
     if (!StartMicrophone()) return;
